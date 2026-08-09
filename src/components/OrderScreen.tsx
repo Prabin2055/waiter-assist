@@ -58,11 +58,7 @@ export default function OrderScreen({
 
   // Derived state: an order only exists when the table links to one.
   const effectiveOrder = order;
-  const hasCurrentOrder = Boolean(table.currentOrderId);
-  const effectiveItems = useMemo<OrderItem[]>(
-    () => (hasCurrentOrder && effectiveOrder ? draftItems : []),
-    [hasCurrentOrder, effectiveOrder, draftItems]
-  );
+  const effectiveItems = draftItems;
   const { subtotal, total } = useMemo(
     () => computeTotals(effectiveItems),
     [effectiveItems]
