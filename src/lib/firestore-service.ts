@@ -31,7 +31,10 @@ export function subscribeTables(cb: (tables: Table[]) => void): Unsubscribe {
   return onSnapshot(
     query(collection(db, "tables"), orderBy("label")),
     (snap) => {
-      const tables = snap.docs.map((d) => d.data() as Table);
+      const tables = snap.docs.map((d) => {
+        const data = d.data();
+        return { ...data, id: d.id } as Table;
+      });
       cb(tables);
     }
   );
