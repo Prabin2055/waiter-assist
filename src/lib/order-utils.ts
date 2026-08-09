@@ -79,6 +79,10 @@ export function addItemToOrder(
   item: MenuItem,
   quantity = 1
 ): OrderItem[] {
+  // Unavailable items must never be added to an order.
+  if (!item.available) {
+    return items;
+  }
   const existing = items.find((it) => it.itemId === item.id);
   if (existing) {
     return items.map((it) =>
