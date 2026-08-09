@@ -25,7 +25,6 @@ export default function Home() {
   const [view, setView] = useState<View>("tables");
   const [selectedTable, setSelectedTable] = useState<Table | null>(null);
   const [showReport, setShowReport] = useState(false);
-  const [dataLoading, setDataLoading] = useState(true);
 
   // Auth state
   useEffect(() => {
@@ -44,9 +43,9 @@ export default function Home() {
       subscribeCategories(setCategories),
       subscribeMenuItems(setMenuItems),
     ];
-    setDataLoading(false);
     return () => unsubs.forEach((u) => u());
   }, [user]);
+  const dataLoading = tables.length === 0;
 
   async function handleLogout() {
     await signOut(auth);

@@ -46,13 +46,9 @@ export default function OrderScreen({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Load existing order if the table has one.
+  // Subscribe to the table's current order (if one exists).
   useEffect(() => {
-    if (!table.currentOrderId) {
-      setOrder(null);
-      setDraftItems([]);
-      return;
-    }
+    if (!table.currentOrderId) return;
     const unsub = subscribeOrder(table.currentOrderId, (o) => {
       setOrder(o);
       if (o) setDraftItems(o.items);
@@ -60,24 +56,31 @@ export default function OrderScreen({
     return unsub;
   }, [table.currentOrderId]);
 
-  const { subtotal, total } = useMemo(
-    () => computeTotals(draftItems),
-    [draftItems]
+  // Derived state: an order only exists when the table links to one.
+  const effectiveOrder = order;
+  const hasCurrentOrder = Boolean(table.currentOrderId);
+  const effectiveItems = useMemo<OrderItem[]>(
+    () => (hasCurrentOrder && effectiveOrder ? draftItems : []),
+    [hasCurrentOrder, effectiveOrder, draftItems]
   );
+  const { subtotal, total } = useMemo(
+    () => computeTotals(effectiveItems),
+    [effectiveItems]
+  );
+
+  const isNewOrder = !effectiveOrder;
+  const isPaid = effectiveOrder?.status === "paid";
+  const isServed = effectiveOrder?.status === "served";
+  const editable = !isPaid;
 
   const drinkSuggestions = useMemo(
-    () => suggestDrinks(draftItems, menuItems),
-    [draftItems, menuItems]
+    () => suggestDrinks(effectiveItems, menuItems),
+    [effectiveItems, menuItems]
   );
   const dessertSuggestions = useMemo(
-    () => suggestDesserts(draftItems, menuItems),
-    [draftItems, menuItems]
+    () => suggestDesserts(effectiveItems, menuItems),
+    [effectiveItems, menuItems]
   );
-
-  const isNewOrder = !order;
-  const isPaid = order?.status === "paid";
-  const isServed = order?.status === "served";
-  const editable = !isPaid;
 
   const activeItems = useMemo(
     () =>
@@ -93,17 +96,17 @@ export default function OrderScreen({
   }
 
   async function handleSave() {
-    if (draftItems.length === 0) {
+    if (effectiveItems.length === 0) {
       setError("Add at least one item before saving.");
       return;
     }
     setError(null);
     setSaving(true);
     try {
-      if (order) {
-        await saveOrderItems(order, draftItems);
+      if (effectiveOrder) {
+        await saveOrderItems(effectiveOrder, effectiveItems);
       } else {
-        const created = await createOrder(table, draftItems);
+        const created = await createOrder(table, effectiveItems);
         setOrder(created);
       }
     } catch (err) {
@@ -118,17 +121,17 @@ export default function OrderScreen({
   }
 
   async function handleMarkServed() {
-    if (!order) return;
+    if (!effectiveOrder) return;
     setError(null);
     try {
-      await markServed(order);
+      await markServed(effectiveOrder);
     } catch {
       setError("Could not mark the order as served.");
     }
   }
 
   async function handleCheckout() {
-    if (!order) return;
+    if (!effectiveOrder) return;
     const cash = Number(cashInput);
     if (Number.isNaN(cash) || cash < total) {
       setError("Cash received must be at least the order total.");
@@ -139,11 +142,11 @@ export default function OrderScreen({
   }
 
   async function handleConfirmPayment() {
-    if (!order) return;
+    if (!effectiveOrder) return;
     const cash = Number(cashInput);
     setSaving(true);
     try {
-      await payOrderCash(order, cash);
+      await payOrderCash(effectiveOrder, cash);
       setConfirming(false);
       setView("menu");
       onBack();
@@ -180,9 +183,9 @@ export default function OrderScreen({
               <p className="text-xs text-zinc-500">
                 {isNewOrder
                   ? "New order"
-                  : order?.status === "paid"
+                  : effectiveOrder?.status === "paid"
                     ? "Paid"
-                    : order?.status === "served"
+                    : effectiveOrder?.status === "served"
                       ? "Served"
                       : "Open"}
               </p>
@@ -293,13 +296,13 @@ export default function OrderScreen({
               Current order
             </h2>
 
-            {draftItems.length === 0 ? (
+            {effectiveItems.length === 0 ? (
               <p className="py-6 text-center text-sm text-zinc-400">
                 No items yet. Tap a menu item to add it.
               </p>
             ) : (
               <ul className="space-y-2">
-                {draftItems.map((it) => (
+                {effectiveItems.map((it) => (
                   <li
                     key={it.itemId}
                     className="flex items-center justify-between gap-2"
@@ -383,24 +386,24 @@ export default function OrderScreen({
               {isNewOrder && (
                 <button
                   onClick={handleSave}
-                  disabled={saving || draftItems.length === 0}
+                  disabled={saving || effectiveItems.length === 0}
                   className="h-12 w-full rounded-xl bg-emerald-600 text-base font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   {saving ? "Saving…" : "Save order"}
                 </button>
               )}
 
-              {order && !isPaid && order.status === "open" && (
+              {effectiveOrder && !isPaid && effectiveOrder.status === "open" && (
                 <button
                   onClick={handleSave}
-                  disabled={saving || draftItems.length === 0}
+                  disabled={saving || effectiveItems.length === 0}
                   className="h-12 w-full rounded-xl bg-emerald-600 text-base font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   {saving ? "Saving…" : "Update order"}
                 </button>
               )}
 
-              {order && !isPaid && order.status === "open" && (
+              {effectiveOrder && !isPaid && effectiveOrder.status === "open" && (
                 <button
                   onClick={handleMarkServed}
                   className="h-12 w-full rounded-xl bg-sky-600 text-base font-semibold text-white hover:bg-sky-700"
@@ -409,7 +412,7 @@ export default function OrderScreen({
                 </button>
               )}
 
-              {order && !isPaid && (
+              {effectiveOrder && !isPaid && (
                 <button
                   onClick={() => {
                     setError(null);
@@ -432,7 +435,7 @@ export default function OrderScreen({
       </div>
 
       {/* Checkout modal */}
-      {view === "checkout" && order && (
+      {view === "checkout" && effectiveOrder && (
         <div className="fixed inset-0 z-20 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-4">
           <div className="w-full max-w-md rounded-t-2xl bg-white p-5 shadow-xl sm:rounded-2xl">
             <h2 className="text-lg font-bold">Cash checkout</h2>
