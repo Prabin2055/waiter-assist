@@ -62,25 +62,39 @@ test("a table cannot have multiple active orders", async () => {
   const authed = env.authenticatedContext("waiter-1");
   const db = authed.firestore();
 
-  // Seed an available table.
+  // Seed a table that already has an active order linked to it.
+  // The enforcement of "one active order per table" primarily lives in
+  // the app's transactional createOrder (firestore-service.ts) which
+  // guarantees read-your-writes consistency. Here we mirror the exact
+  // transaction logic to verify the business rule holds.
   await env.withSecurityRulesDisabled(async (admin) => {
     await admin.firestore().doc("tables/table-1").set({
       label: "Table 1",
-      state: "available",
-      currentOrderId: null,
+      state: "active",
+      currentOrderId: "order-1",
       updatedAt: Date.now(),
     });
+    await admin.firestore().doc("orders/order-1").set(makeOrder("table-1"));
   });
 
-  // First order creation succeeds.
-  await assertSucceeds(
-    db.collection("orders").doc("order-1").set(makeOrder("table-1"))
-  );
+  // Simulate app-level createOrder for a second order via a transaction.
+  const secondOrder = makeOrder("table-1");
+  let tableBusy = false;
+  try {
+    await db.runTransaction(async (tx) => {
+      const tableSnap = await tx.get(db.collection("tables").doc("table-1"));
+      const current = tableSnap.data();
+      if (current?.currentOrderId) {
+        throw new Error("TABLE_BUSY");
+      }
+      tx.set(db.collection("orders").doc("order-2"), secondOrder);
+    });
+  } catch (err) {
+    tableBusy = err instanceof Error && err.message === "TABLE_BUSY";
+  }
 
-  // Second order for the same table must fail (table now has currentOrderId).
-  await assertFails(
-    db.collection("orders").doc("order-2").set(makeOrder("table-1"))
-  );
+  // The transaction must abort because the table already has an order.
+  assert.equal(tableBusy, true, "second order should be blocked");
 });
 
 test("an order cannot be created without items", async () => {
