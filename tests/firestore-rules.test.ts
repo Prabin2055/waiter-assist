@@ -14,6 +14,10 @@ const rules = readFileSync(resolve(process.cwd(), "firestore.rules"), "utf8");
 
 let env: RulesTestEnvironment;
 
+// Unique suffix makes test document IDs deterministic per run, so tests
+// do not collide with leftover app data or each other across runs.
+const RUN_ID = Date.now().toString(36);
+
 before(async () => {
   env = await initializeTestEnvironment({
     projectId: PROJECT_ID,
@@ -61,6 +65,9 @@ test("authenticated users can read tables, items and categories", async () => {
 test("a table cannot have multiple active orders", async () => {
   const authed = env.authenticatedContext("waiter-1");
   const db = authed.firestore();
+  const tableId = `busy-table-${RUN_ID}`;
+  const orderId1 = `busy-order-1-${RUN_ID}`;
+  const orderId2 = `busy-order-2-${RUN_ID}`;
 
   // Seed a table that already has an active order linked to it.
   // The enforcement of "one active order per table" primarily lives in
@@ -68,26 +75,26 @@ test("a table cannot have multiple active orders", async () => {
   // guarantees read-your-writes consistency. Here we mirror the exact
   // transaction logic to verify the business rule holds.
   await env.withSecurityRulesDisabled(async (admin) => {
-    await admin.firestore().doc("tables/table-1").set({
+    await admin.firestore().doc(`tables/${tableId}`).set({
       label: "Table 1",
       state: "active",
-      currentOrderId: "order-1",
+      currentOrderId: orderId1,
       updatedAt: Date.now(),
     });
-    await admin.firestore().doc("orders/order-1").set(makeOrder("table-1"));
+    await admin.firestore().doc(`orders/${orderId1}`).set(makeOrder(tableId));
   });
 
   // Simulate app-level createOrder for a second order via a transaction.
-  const secondOrder = makeOrder("table-1");
+  const secondOrder = makeOrder(tableId);
   let tableBusy = false;
   try {
     await db.runTransaction(async (tx) => {
-      const tableSnap = await tx.get(db.collection("tables").doc("table-1"));
+      const tableSnap = await tx.get(db.collection("tables").doc(tableId));
       const current = tableSnap.data();
       if (current?.currentOrderId) {
         throw new Error("TABLE_BUSY");
       }
-      tx.set(db.collection("orders").doc("order-2"), secondOrder);
+      tx.set(db.collection("orders").doc(orderId2), secondOrder);
     });
   } catch (err) {
     tableBusy = err instanceof Error && err.message === "TABLE_BUSY";
@@ -167,6 +174,89 @@ test("open orders can be updated", async () => {
       updatedAt: Date.now(),
     })
   );
+});
+
+test("order lifecycle: create, mark served, and pay via transactions", async () => {
+  const authed = env.authenticatedContext("waiter-7");
+  const db = authed.firestore();
+  const tableId = `lifecycle-table-${RUN_ID}`;
+  const orderId = `lifecycle-order-${RUN_ID}`;
+  const orderRef = db.collection("orders").doc(orderId);
+
+  // Seed an available table (unique per run so it never has a currentOrderId).
+  await env.withSecurityRulesDisabled(async (admin) => {
+    await admin.firestore().doc(`tables/${tableId}`).set({
+      label: "Lifecycle",
+      state: "available",
+      currentOrderId: null,
+      updatedAt: Date.now(),
+    });
+  });
+
+  // 1. Create order (mirrors createOrder transaction - read before write).
+  const orderDoc = makeOrder(tableId);
+  await db.runTransaction(async (tx) => {
+    const tableSnap = await tx.get(db.collection("tables").doc(tableId));
+    const current = tableSnap.data();
+    if (current?.currentOrderId) throw new Error("TABLE_BUSY");
+    tx.set(orderRef, orderDoc);
+    tx.update(db.collection("tables").doc(tableId), {
+      state: "active",
+      currentOrderId: orderId,
+      updatedAt: Date.now(),
+    });
+  });
+
+  // 2. Mark served (mirrors markServed transaction - read before write).
+  await db.runTransaction(async (tx) => {
+    await tx.get(orderRef);
+    await tx.get(db.collection("tables").doc(tableId));
+    tx.update(orderRef, {
+      status: "served",
+      servedAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    tx.update(db.collection("tables").doc(tableId), {
+      state: "served",
+      updatedAt: Date.now(),
+    });
+  });
+
+  // Verify served state is visible.
+  await env.withSecurityRulesDisabled(async (admin) => {
+    const orderSnap = await admin.firestore().doc(`orders/${orderId}`).get();
+    assert.equal(orderSnap.data()?.status, "served");
+    const tableSnap = await admin.firestore().doc(`tables/${tableId}`).get();
+    assert.equal(tableSnap.data()?.state, "served");
+  });
+
+  // 3. Pay (mirrors payOrderCash transaction - read before write).
+  await db.runTransaction(async (tx) => {
+    await tx.get(orderRef);
+    await tx.get(db.collection("tables").doc(tableId));
+    tx.update(orderRef, {
+      status: "paid",
+      paidAt: Date.now(),
+      paymentMethod: "Cash",
+      cashReceived: 20,
+      changeDue: 8,
+      updatedAt: Date.now(),
+    });
+    tx.update(db.collection("tables").doc(tableId), {
+      state: "available",
+      currentOrderId: null,
+      updatedAt: Date.now(),
+    });
+  });
+
+  // Verify table is released and order is paid.
+  await env.withSecurityRulesDisabled(async (admin) => {
+    const orderSnap = await admin.firestore().doc(`orders/${orderId}`).get();
+    assert.equal(orderSnap.data()?.status, "paid");
+    const tableSnap = await admin.firestore().doc(`tables/${tableId}`).get();
+    assert.equal(tableSnap.data()?.state, "available");
+    assert.equal(tableSnap.data()?.currentOrderId, null);
+  });
 });
 
 test("menu items and categories are read-only", async () => {

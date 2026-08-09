@@ -69,13 +69,20 @@ export function subscribeOrder(
   cb: (order: Order | null) => void
 ): Unsubscribe {
   return onSnapshot(doc(db, "orders", orderId), (snap) => {
-    cb(snap.exists() ? (snap.data() as Order) : null);
+    if (!snap.exists()) {
+      cb(null);
+      return;
+    }
+    const data = snap.data();
+    cb({ ...data, id: snap.id } as Order);
   });
 }
 
 export async function getOrder(orderId: string): Promise<Order | null> {
   const snap = await getDoc(doc(db, "orders", orderId));
-  return snap.exists() ? (snap.data() as Order) : null;
+  if (!snap.exists()) return null;
+  const data = snap.data();
+  return { ...data, id: snap.id } as Order;
 }
 
 /* ------------------------------------------------------------------ */
@@ -155,6 +162,10 @@ export async function markServed(order: Order): Promise<void> {
   }
   const now = Date.now();
   await runTransaction(db, async (tx) => {
+    // Firestore requires documents be read before written in a transaction.
+    await tx.get(doc(db, "orders", order.id));
+    await tx.get(doc(db, "tables", order.tableId));
+
     tx.update(doc(db, "orders", order.id), {
       status: "served",
       servedAt: now,
@@ -185,6 +196,10 @@ export async function payOrderCash(
   const changeDue = cashReceived - order.total;
 
   await runTransaction(db, async (tx) => {
+    // Firestore requires documents be read before written in a transaction.
+    await tx.get(doc(db, "orders", order.id));
+    await tx.get(doc(db, "tables", order.tableId));
+
     tx.update(doc(db, "orders", order.id), {
       status: "paid",
       paidAt: now,
@@ -221,7 +236,10 @@ export async function fetchDailyReport(): Promise<DailyReport> {
   );
 
   const snap = await getDocs(q);
-  const orders = snap.docs.map((d) => d.data() as Order);
+  const orders = snap.docs.map((d) => {
+    const data = d.data();
+    return { ...data, id: d.id } as Order;
+  });
 
   const transactions: DailyReportLine[] = orders.map((o) => ({
     orderId: o.id,
