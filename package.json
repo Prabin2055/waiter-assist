@@ -6,7 +6,11 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "emulators": "firebase emulators:start",
+    "emulators:export": "firebase emulators:export ./emulator-data",
+    "seed": "tsx scripts/seed.ts",
+    "test": "c8 tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "firebase": "^12.17.1",

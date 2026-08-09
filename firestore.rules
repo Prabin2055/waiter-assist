@@ -1,0 +1,48 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper: any authenticated user may access restaurant data
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Seeded catalog data is read-only for the app
+    match /items/{itemId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+    match /categories/{categoryId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    // Tables: waiters read and update state as orders progress.
+    // Updates must keep state/order linkage coherent.
+    match /tables/{tableId} {
+      allow read: if isSignedIn();
+      allow update: if isSignedIn()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['state', 'currentOrderId', 'updatedAt']);
+      allow create, delete: if false;
+    }
+
+    match /orders/{orderId} {
+      // Waiter creates an order for a table only if the table has no
+      // current order and the new order starts as 'open' with items.
+      allow create: if isSignedIn()
+        && request.resource.data.status == 'open'
+        && request.resource.data.items is list
+        && request.resource.data.items.size() > 0
+        && get(/databases/$(database)/documents/tables/$(request.resource.data.tableId)).data.currentOrderId == null;
+
+      // Open and Served orders may be edited/served/paid.
+      // Paid orders are immutable (no update allowed once paid).
+      allow update: if isSignedIn()
+        && resource.data.status != 'paid';
+
+      allow read: if isSignedIn();
+      allow delete: if false;
+    }
+  }
+}
