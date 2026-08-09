@@ -46,15 +46,19 @@ export default function OrderScreen({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Subscribe to the table's current order (if one exists).
+  // Subscribe to the table's current order. We key off the table's
+  // currentOrderId, but fall back to the locally-created order's id so
+  // that a freshly created order (on an available table whose prop is
+  // still stale) is still observed and the UI updates in real time.
+  const orderId = table.currentOrderId ?? order?.id;
   useEffect(() => {
-    if (!table.currentOrderId) return;
-    const unsub = subscribeOrder(table.currentOrderId, (o) => {
+    if (!orderId) return;
+    const unsub = subscribeOrder(orderId, (o) => {
       setOrder(o);
       if (o) setDraftItems(o.items);
     });
     return unsub;
-  }, [table.currentOrderId]);
+  }, [orderId]);
 
   // Derived state: an order only exists when the table links to one.
   const effectiveOrder = order;
